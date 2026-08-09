@@ -23,7 +23,7 @@ select,textarea,input,button{font:inherit}select,textarea,input[type=time]{width
 <div class="section"><div class="section-title"><b>01</b><span>基本情報</span></div><p class="label">氏名</p><select id="name" required><option value="">選択してください</option></select><p class="deadline">希望する日をカレンダーから選択してください</p></div>
 <div class="section"><div class="section-title"><b>02</b><span>希望日</span></div><div class="week"><div>日</div><div>月</div><div>火</div><div>水</div><div>木</div><div>金</div><div>土</div></div><div id="calendar" class="calendar"></div>
 <div class="legend"><span class="l1">希望休</span><span class="l2">時間指定</span><span class="l3">有給</span></div>
-<p class="guide">日付を1回タップ＝希望休　／　すばやく2回タップ＝時間指定・有給<br>時間指定・有給の日を1回タップすると変更・解除できます。</p>
+<p class="guide">日付を1回タップ＝希望休　／　すばやく2回タップ＝時間指定・有給<br>時間指定・有給の日を1回タップすると変更・解除できます。<br>「提出する」を押すと確認画面が出ます。押し間違いがないか、確認画面で必ずご確認ください。</p>
 <div class="bulk-tools"><button id="bulkWeekday" type="button">毎週同じ曜日</button><button id="bulkRange" type="button">期間をまとめて</button></div>
 <div class="draft-box"><p id="draftStatus" class="draft-status">入力中はこの端末に自動保存されます。確実に残す場合は、氏名を選んで保存ボタンを押してください。</p><button id="saveDraftButton" class="save-draft" type="button">入力内容を保存</button></div></div>
 <div class="section"><div class="section-title"><b>03</b><span>備考・提出</span></div><p class="label">備考（任意）</p><textarea id="note" rows="3" placeholder="連絡事項があれば入力してください"></textarea></div>
@@ -53,6 +53,12 @@ select,textarea,input,button{font:inherit}select,textarea,input[type=time]{width
 <div id="bulkError" class="error"></div>
 <div class="modal-actions"><button id="bulkCancel" type="button">キャンセル</button><button id="bulkApply" class="save" type="button">まとめて設定</button></div>
 </div></div>
+<div id="confirmOverlay" class="overlay" role="dialog" aria-modal="true">
+<div class="modal"><h2>提出内容の確認</h2>
+<p class="modal-note">押し間違いがないか、提出する前に必ずご確認ください。</p>
+<pre id="confirmSummary" class="modal-note" style="white-space:pre-wrap;font-family:inherit;background:var(--pale);padding:12px;border-radius:6px;color:var(--ink)"></pre>
+<div class="modal-actions"><button id="confirmCancel" type="button">戻って修正する</button><button id="confirmSend" class="save" type="button">この内容で提出する</button></div>
+</div></div>
 <script>
 var data=null,selections={},buttons={},tapTimes={},tapTimers={},modalDate='',modalMode='time',bulkMode='weekday',draftKey='',noteTimer=null,adminPin='',memberCapacity=0,activeDraftName='';
 function id(x){return document.getElementById(x)}
@@ -63,7 +69,7 @@ function clearSelect(select,placeholder){select.innerHTML='';if(placeholder!==un
 function init(result){
  data=result;document.title=result.title;clearSelect(id('monthSelect'));result.months.forEach(function(m){option(id('monthSelect'),m.label,m.value)});id('monthSelect').value=result.targetSheet;clearSelect(id('name'),'選択してください');result.members.forEach(function(n){option(id('name'),n)});
  clearSelect(id('bulkFrom'));clearSelect(id('bulkTo'));result.dates.forEach(function(label){option(id('bulkFrom'),label);option(id('bulkTo'),label)});id('bulkTo').selectedIndex=result.dates.length-1;
- var cal=id('calendar');cal.innerHTML='';buttons={};selections={};var offset=weekday(result.dates[0]);for(var i=0;i<offset;i++){var b=document.createElement('div');b.className='blank';cal.appendChild(b)}
+ var cal=id('calendar');cal.innerHTML='';buttons={};selections={};Object.keys(tapTimers).forEach(function(key){clearTimeout(tapTimers[key])});tapTimes={};tapTimers={};var offset=weekday(result.dates[0]);for(var i=0;i<offset;i++){var b=document.createElement('div');b.className='blank';cal.appendChild(b)}
  result.dates.forEach(function(label){var btn=document.createElement('button');btn.type='button';btn.className='day';btn.setAttribute('aria-label',label);btn.innerHTML='<span class="num">'+dayNumber(label)+'</span><span class="mark"></span>';btn.addEventListener('click',function(){tap(label)});btn.addEventListener('dblclick',function(e){e.preventDefault()});buttons[label]=btn;cal.appendChild(btn)})
  draftKey='shiftDraft:'+result.targetSheet;activeDraftName='';restoreDraft();
 }
@@ -98,7 +104,21 @@ id('name').onchange=function(){var name=this.value;if(name===activeDraftName){sa
 id('saveDraftButton').onclick=function(){var name=id('name').value;if(!name){id('draftStatus').textContent='先に氏名を選択してください。';id('name').focus();return}saveDraft();var button=this;button.disabled=true;button.textContent='保存中…';google.script.run.withSuccessHandler(function(result){id('draftStatus').textContent=result.message;button.disabled=false;button.textContent='入力内容を保存'}).withFailureHandler(function(error){id('draftStatus').textContent='保存できませんでした：'+(error.message||error);button.disabled=false;button.textContent='入力内容を保存'}).saveShiftAppDraft(draftPayload())};
 function message(text,error){var box=id('message');box.style.display='block';box.className=error?'error':'';box.textContent=text;window.scrollTo(0,document.body.scrollHeight)}
 function fail(error){message('エラー：'+(error.message||error),true);id('send').disabled=false;id('send').textContent='この内容で提出する'}
-id('form').onsubmit=function(e){e.preventDefault();var name=id('name').value;if(!name){message('氏名を選択してください。',true);return}var leaves=[],requests=[];Object.keys(selections).forEach(function(date){var s=selections[date];if(s.kind==='leave')leaves.push(date);else requests.push({date:date,type:s.kind==='paid'?'paid':'time',start:s.start||'',end:s.end||''})});if(!leaves.length&&!requests.length){message('希望休・時間指定・有給を選択してください。',true);return}id('send').disabled=true;id('send').textContent='送信中…';google.script.run.withSuccessHandler(function(r){message('送信しました。以前の申請がある場合は、今回の内容に置き換わっています。\n'+r.message,false);selections={};Object.keys(buttons).forEach(paint);id('form').reset();id('monthSelect').value=data.targetSheet;try{localStorage.removeItem(localDraftKey(name));localStorage.removeItem(draftKey)}catch(error){}activeDraftName='';id('draftStatus').textContent='提出が完了したため、保存していた入力内容を消去しました。';id('send').disabled=false;id('send').textContent='この内容で提出する'}).withFailureHandler(fail).submitShiftAppRequest({targetSheet:data.targetSheet,name:name,leaveDates:leaves,timeRequests:requests,note:id('note').value})};
+function sortByCalendarOrder(labels){var order={};(data.dates||[]).forEach(function(l,i){order[l]=i});return labels.slice().sort(function(a,b){return order[a]-order[b]})}
+function buildSubmitSummary(name,leaves,requests,note){
+ var lines=['氏名：'+name];
+ if(leaves.length)lines.push('希望休（'+leaves.length+'日）：'+sortByCalendarOrder(leaves).join('、'));
+ var timeReqs=requests.filter(function(r){return r.type==='time'});
+ var paidReqs=requests.filter(function(r){return r.type==='paid'});
+ if(timeReqs.length){lines.push('時間指定（'+timeReqs.length+'日）：');sortByCalendarOrder(timeReqs.map(function(r){return r.date})).forEach(function(date){var r=timeReqs.filter(function(x){return x.date===date})[0];var t=r.start&&r.end?r.start+'〜'+r.end:(r.start?r.start+'〜':'〜'+r.end);lines.push('　'+date+'：'+t)})}
+ if(paidReqs.length)lines.push('有給（'+paidReqs.length+'日）：'+sortByCalendarOrder(paidReqs.map(function(r){return r.date})).join('、'));
+ if(note)lines.push('備考：'+note);
+ return lines.join('\n');
+}
+var pendingSubmit=null;
+id('form').onsubmit=function(e){e.preventDefault();var name=id('name').value;if(!name){message('氏名を選択してください。',true);return}var leaves=[],requests=[];Object.keys(selections).forEach(function(date){var s=selections[date];if(s.kind==='leave')leaves.push(date);else requests.push({date:date,type:s.kind==='paid'?'paid':'time',start:s.start||'',end:s.end||''})});if(!leaves.length&&!requests.length){message('希望休・時間指定・有給を選択してください。',true);return}pendingSubmit={name:name,leaves:leaves,requests:requests,note:id('note').value};id('confirmSummary').textContent=buildSubmitSummary(name,leaves,requests,pendingSubmit.note);id('confirmOverlay').style.display='flex'};
+id('confirmCancel').onclick=function(){id('confirmOverlay').style.display='none'};
+id('confirmSend').onclick=function(){if(!pendingSubmit)return;var payload=pendingSubmit;pendingSubmit=null;id('confirmOverlay').style.display='none';id('send').disabled=true;id('send').textContent='送信中…';google.script.run.withSuccessHandler(function(r){message('送信しました。以前の申請がある場合は、今回の内容に置き換わっています。\n'+r.message,false);selections={};Object.keys(buttons).forEach(paint);id('form').reset();id('monthSelect').value=data.targetSheet;try{localStorage.removeItem(localDraftKey(payload.name));localStorage.removeItem(draftKey)}catch(error){}activeDraftName='';id('draftStatus').textContent='提出が完了したため、保存していた入力内容を消去しました。';id('send').disabled=false;id('send').textContent='この内容で提出する'}).withFailureHandler(fail).submitShiftAppRequest({targetSheet:data.targetSheet,name:payload.name,leaveDates:payload.leaves,timeRequests:payload.requests,note:payload.note})};
 function openDrawer(){id('drawerBackdrop').classList.add('open')}function closeDrawer(){id('drawerBackdrop').classList.remove('open')}
 id('menuButton').onclick=openDrawer;id('drawerClose').onclick=closeDrawer;id('drawerBackdrop').onclick=function(e){if(e.target===this)closeDrawer()};
 function adminError(error){id('adminMessage').className='admin-message error';id('adminMessage').textContent=error.message||error;id('adminLoginButton').disabled=false;id('saveMembers').disabled=false}
