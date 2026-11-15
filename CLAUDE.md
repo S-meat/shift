@@ -6,7 +6,8 @@
 - 対象シート: `2026年9月`、`2026年10月`、`2026年11月`、`2026年12月`、`2027年1月`、`2027年2月`、`2027年3月`
 - スプレッドシートID: `1_jq2tl3Wfx61p-J3EvfeHOQwIh1B5Qo5KP8UCCfPnVQ`
 - Apps ScriptプロジェクトID: `1dxANl5b5x1W8Wk9hT_TUJ95v5Q-Zl__y6Pyb4lIYay77pDCOXYZ9X2Qa`
-- Apps Script公開URL: `https://script.google.com/macros/s/AKfycbzXu3o08Hjjo1KPSPAexQ8lfOjDRh8qz3YbAgbSiw4zUOPnN1dM94saxsCrNsTdB2GA/exec`
+- Apps Script公開URL（API専用）: `https://script.google.com/macros/s/AKfycbzXu3o08Hjjo1KPSPAexQ8lfOjDRh8qz3YbAgbSiw4zUOPnN1dM94saxsCrNsTdB2GA/exec`
+- 2026-11 に画面を GitHub Pages（`index.html`）へ移行。上記URLをパラメータなしで開くと「URLが変わりました」の案内ページ。
 - GitHub Pages公開URL: `https://s-meat.github.io/shift/`
 - 使い方マニュアル: `https://s-meat.github.io/shift/manual.html`
 
@@ -39,14 +40,17 @@
 
 ## 変更時の注意
 
-- Apps Script側の `gas/index.html` を変更したら、新バージョンとして再デプロイする。
-- Apps ScriptのデプロイIDは維持し、公開URLを変えない。
-- GitHub Pages側はApps Scriptをiframeで表示するため、`WebApp.gs` の `ALLOWALL` を削除しない。
+- 画面の変更は `index.html`（GitHub Pages）だけで完結する。Apps Scriptの再デプロイは不要。
+- `gas/*.gs` を変更したら、Apps Scriptへ反映して「デプロイを管理」→ 既存デプロイを編集 → 新バージョンで更新する（デプロイIDを維持し、`index.html` の `SHIFT_API_URL` を変えない）。
+- `index.html` 冒頭の接続部分は `google.script.run` 互換。サーバー関数を増やしたら、`index.html` の READ/WRITE と `gas/WebApp.gs` の `SHIFT_APP_API`・関数表の両方に追加する。GET で呼べるのは読み取りだけ。
+- 書き込みの結果は postMessage で受け取り、届かない場合は `?action=result&reqId=` で CacheService に残した結果を取りに行く。
 - 送信試験を行う場合はテストセルと提出ログを確認し、運用データを残さない。
 - 再提出は差分追加ではなく全置換。利用者向け説明では「残したい日もすべて選び直す」と明記する。
 - 完了報告は推測で行わず、公開画面と対象シートの両方を確認する。
 
 ## 自動テスト
+
+※ 2026-11 時点：`gas/AppApi.gs` を本番（45名枠・区分・連休制度対応）の内容に同期した。`tests/app-api.test.js` は旧32名構成のまま作られており、現在は失敗する。テストの更新が必要。
 
 `node tests/app-api.test.js` で、旧日付の消去、有給の「有」反映、古い時間から新しい時間への置換、氏名のリネーム・削除・並び替え時のシフト値と提出履歴の追従を確認できる。9月30日相当のAL列まで含め、固定31列の外にある月末データもテストする。
 

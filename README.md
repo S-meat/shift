@@ -7,7 +7,8 @@
 - GitHub Pages: https://s-meat.github.io/shift/
 - 使い方マニュアル: https://s-meat.github.io/shift/manual.html
 - 印刷配布用PDF: https://s-meat.github.io/shift/output/pdf/shift-app-employee-guide.pdf
-- Apps Script直接URL: https://script.google.com/macros/s/AKfycbzXu3o08Hjjo1KPSPAexQ8lfOjDRh8qz3YbAgbSiw4zUOPnN1dM94saxsCrNsTdB2GA/exec
+- Apps Script（API）: https://script.google.com/macros/s/AKfycbzXu3o08Hjjo1KPSPAexQ8lfOjDRh8qz3YbAgbSiw4zUOPnN1dM94saxsCrNsTdB2GA/exec
+  - 2026年11月から画面は GitHub Pages に移行。このURLを直接開くと「URLが変わりました」の案内が出て、新しいアプリへ移動できます。
 
 ## 操作
 
@@ -24,15 +25,15 @@
 
 ## 構成
 
-- `index.html`: GitHub Pagesの公開入口。Apps Script版を全画面表示する。
+- `index.html`: アプリ本体（GitHub Pages）。冒頭の `google.script.run` 互換の接続部分で Apps Script の API を呼ぶ（読み取り＝JSONP、書き込み＝hidden form + iframe POST）。
 - `manual.html`: 実際の申請画面を見ながら操作できる、QRコード・Googleアカウント・ホーム画面追加つきマニュアル。
 - `manifest.webmanifest`: iPhone・Androidのホーム画面アイコンとアプリ表示設定。
 - `output/manual/`: 公開中のアプリ画面を掲載するための手順書用画像。
 - `output/pdf/shift-app-employee-guide.pdf`: 実画面つき4ページ構成のA4印刷用従業員ガイド。
 - Slack通知はApps Scriptのスクリプトプロパティ `SHIFT_APP_SLACK_WEBHOOK_URL` に、`#888-シフト確認_休み希望提出` 用のIncoming Webhook URLを設定します。
 - `assets/saiboku-logo.png`: 元画像を無加工・無圧縮で配置。
-- `gas/`: Apps Script側のソース控え。
+- `gas/`: Apps Script側のソース控え。`WebApp.gs` がAPIの入口（doGet / doPost）と旧URL用の案内ページ、`AppApi.gs` がシフト表の読み書き。
 - `tests/app-api.test.js`: 再提出時の置換と有給反映の自動テスト。
 - `CLAUDE.md`: Claude Code / Codex向けの引継ぎ。
 
-実際のシフト表への書き込みはApps Script側で行います。GitHub Pagesは公開URLを分かりやすくするための入口です。
+画面はすべて GitHub Pages で表示し（Apps Script特有の上部の「ユーザー…」表示が出ない）、シフト表への書き込みは Apps Script 側で行います。

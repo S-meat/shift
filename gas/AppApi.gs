@@ -9,8 +9,17 @@ var SHIFT_APP = {
   memberSheet: '希望休メンバー',
   ownershipSheet: '希望休アプリ管理',
   draftSheet: '希望休入力途中保存',
-  memberRows: [8,9,10,11,12,13,15,16,17,18,24,25,26,27,28,30,31,32,33,34,35,36,37,40,41,42,43,44,45,47,48,49],
-  leaveMark: '希', paidMark: '有',
+  memberRows: [8,9,10,11,12,13,15,16,17,18,24,25,26,27,28,30,31,32,33,34,35,36,37,38,41,42,43,44,45,46,47,49,50,51,52,53,54,55,56,57,58,59,60,61,62], // 45名（34名＋空き11枠）
+  categoryProperty: 'SHIFT_APP_MEMBER_CATEGORIES',
+  categories: [
+    { id: 'employee', label: '社員', summaryRow: 14, defaultNames: ['塚越　涼','池上　和一','坂田　寛明','伊藤　智子','吉田　良秀','清水　佑'] },
+    { id: 'atoz', label: 'AtoZ', summaryRow: 19, defaultNames: ['石田　明','河野　千春','福山　優子','高橋　哲也'] },
+    { id: 'packer', label: '半加工・パッカー', summaryRow: 29, defaultNames: ['深見　真岐子','春原　美鈴','本橋　広美','嘉数　由香理','蜂谷　久美子'] },
+    { id: 'offal', label: '内臓', summaryRow: 39, defaultNames: ['中森　由紀子','坂井　恭子','馬場　厚津子','加藤　あずみ','小峰　ヒロミ','高橋　祐子','宮﨑　千晴','ガメロ・ワタナベ'] },
+    { id: 'stuffing', label: '詰め物', summaryRow: 48, defaultNames: ['浅野　秋江','佐久田　愛子','唯野　智恵','城間　麻智子','山田　和代','長岡　千尋','神田 梓'] },
+    { id: 'male_part_time', label: '男性アルバイト', summaryRow: 64, defaultNames: ['大林　孝久','竹山　朗','加藤　剛'] }
+  ],
+  leaveMark: '希', paidMark: '有', consecutiveNote: '連休制度', consecutiveColor: '#e4d8f2',
   leaveColor: '#fff2cc', paidColor: '#f4cccc', timeColor: '#cfe2f3'
 };
 
@@ -31,6 +40,7 @@ function getShiftAppData(targetSheet) {
       return { value: name, label: name.replace('年', '年').replace('月', '月') };
     }),
     members: getShiftAppMembers_(),
+    consecutiveLimits: getShiftAppConsecutiveLimits_(sheet),
     dates: dates.labels
   };
 }
@@ -55,6 +65,10 @@ function submitShiftAppRequest(payload) {
       if (!item || !item.date) return;
       var key = shiftAppDateKey_(item.date);
       if (!dates.columns[key]) return;
+      if (item.type === 'consecutive') {
+        requests[key] = { label: item.date, value: SHIFT_APP.leaveMark, color: SHIFT_APP.consecutiveColor, consecutive: true };
+        return;
+      }
       if (item.type === 'paid') {
         requests[key] = { label: item.date, value: SHIFT_APP.paidMark, color: SHIFT_APP.paidColor };
         return;
@@ -70,7 +84,9 @@ function submitShiftAppRequest(payload) {
     });
 
     var keys = Object.keys(requests);
-    if (!keys.length) throw new Error('希望休・有給・時間指定のいずれかを入力してください。');
+    if (!keys.length) throw new Error('希望休・有給・時間指定・連休制度のいずれかを入力してください。');
+    var consecutiveCount = keys.filter(function(key) { return requests[key].consecutive; }).length;
+    assertShiftAppConsecutiveLimit_(sheet, row, consecutiveCount);
     var cleared = clearPreviousShiftAppRequests_(sheet, row, payload.name, dates);
     var results = cleared ? ['以前の申請 ' + cleared + '件を新しい内容に置き換え'] : [];
     var written = [];
@@ -81,14 +97,18 @@ function submitShiftAppRequest(payload) {
       if (previous) results.push(item.label + '：記入済みのため変更なし（' + previous + '）');
       else {
         cell.setValue(item.value).setBackground(item.color);
-        results.push(item.label + '：' + item.value + ' を反映');
+        if (item.consecutive) {
+          var existingNote = cell.getNote();
+          cell.setNote(existingNote ? existingNote + '\n' + SHIFT_APP.consecutiveNote : SHIFT_APP.consecutiveNote);
+        }
+        results.push(item.label + '：' + item.value + (item.consecutive ? '（連休制度）' : '') + ' を反映');
         written.push({ dateKey: key, label: item.label, cell: cell.getA1Notation(), value: item.value });
       }
     });
 
     recordShiftAppOwnership_(sheet.getName(), payload.name, written);
     completeShiftAppDraft_(sheet.getName(), payload.name);
-    var slackNotification = notifyShiftSubmissionToSlack_(payload.name, sheet.getName());
+    var slackNotification = notifyShiftSubmissionToSlack_(payload.name, sheet.getName(), consecutiveCount > 0);
     appendShiftAppLog_(payload, sheet.getName(), results, slackNotification.status);
     return {
       ok: true,
@@ -114,7 +134,7 @@ function saveShiftAppDraft(payload) {
     Object.keys(payload.selections || {}).forEach(function(label) {
       if (!allowed[label]) return;
       var item = payload.selections[label] || {};
-      if (item.kind === 'leave' || item.kind === 'paid') {
+      if (item.kind === 'leave' || item.kind === 'paid' || item.kind === 'consecutive') {
         selections[label] = { kind: item.kind };
       } else if (item.kind === 'time') {
         var start = normalizeShiftAppTime_(item.start);
@@ -122,6 +142,7 @@ function saveShiftAppDraft(payload) {
         if (start || end) selections[label] = { kind: 'time', start: start, end: end };
       }
     });
+    assertShiftAppConsecutiveLimit_(sheet, findShiftAppMemberRow_(payload.name), Object.keys(selections).filter(function(label) { return selections[label].kind === 'consecutive'; }).length);
     var savedAt = new Date();
     var record = {
       target: sheet.getName(),
@@ -208,14 +229,33 @@ function saveShiftAppMembers(pin, pairs) {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    var oldNames = getShiftAppMembers_();
-    var newNames = cleaned.map(function(pair) { return pair.to; });
-    writeShiftAppMemberSheet_(newNames);
+    var oldRecords = getShiftAppMemberRecords_();
+    var oldByName = {};
+    oldRecords.forEach(function(record) { oldByName[normalizeShiftAppName_(record.name)] = record; });
+    var usedRows = {};
+    cleaned.forEach(function(pair) {
+      var old = pair.from ? oldByName[normalizeShiftAppName_(pair.from)] : null;
+      if (old && SHIFT_APP.memberRows.indexOf(old.row) >= 0) usedRows[old.row] = true;
+    });
+    var newRecords = cleaned.map(function(pair) {
+      var old = pair.from ? oldByName[normalizeShiftAppName_(pair.from)] : null;
+      var row = old && SHIFT_APP.memberRows.indexOf(old.row) >= 0 ? old.row : 0;
+      if (!row) {
+        row = SHIFT_APP.memberRows.filter(function(candidate) { return !usedRows[candidate]; })[0] || 0;
+        if (!row) throw new Error('空いている登録行がありません。');
+        usedRows[row] = true;
+      }
+      var category = normalizeShiftAppCategory_(pair.category || (old && old.category));
+      if (!category) throw new Error('「' + pair.to + '」の区分を選択してください。');
+      return { name: pair.to, row: row, category: category };
+    });
+    writeShiftAppMemberSheet_(newRecords);
+    saveShiftAppCategoryMap_(newRecords);
     SHIFT_APP.monthSheets.forEach(function(sheetName) {
       var sheet = getShiftAppSheet_(sheetName);
-      syncShiftAppRosterToSheet_(sheet, oldNames, newNames, cleaned);
+      syncShiftAppRosterToSheet_(sheet, oldRecords, newRecords, cleaned);
     });
-    updateShiftAppOwnershipRows_(newNames, cleaned);
+    updateShiftAppOwnershipRows_(newRecords, cleaned);
     return getShiftAppAdminData_();
   } finally {
     lock.releaseLock();
@@ -223,9 +263,12 @@ function saveShiftAppMembers(pin, pairs) {
 }
 
 function getShiftAppAdminData_() {
+  var records = getShiftAppMemberRecords_();
   return {
     ok: true,
-    members: getShiftAppMembers_(),
+    members: records.map(function(record) { return record.name; }),
+    records: records,
+    categories: SHIFT_APP.categories.map(function(category) { return { id: category.id, label: category.label }; }),
     capacity: SHIFT_APP.memberRows.length,
     message: '氏名一覧を読み込みました。'
   };
@@ -257,9 +300,74 @@ function sanitizeShiftAppMemberPairs_(pairs) {
     var key = normalizeShiftAppName_(to);
     if (!key || seen[key]) return;
     seen[key] = true;
-    result.push({ from: from, to: to });
+    result.push({
+      from: from,
+      to: to,
+      category: normalizeShiftAppCategory_(pair && pair.category),
+      row: Number(pair && pair.row) || 0
+    });
   });
   return result;
+}
+
+function normalizeShiftAppCategory_(value) {
+  var id = String(value || '').trim();
+  for (var i = 0; i < SHIFT_APP.categories.length; i++) {
+    if (SHIFT_APP.categories[i].id === id) return id;
+  }
+  return '';
+}
+
+function getShiftAppDefaultCategoryMap_() {
+  var map = {};
+  SHIFT_APP.categories.forEach(function(category) {
+    category.defaultNames.forEach(function(name) {
+      map[normalizeShiftAppName_(name)] = category.id;
+    });
+  });
+  return map;
+}
+
+function getShiftAppCategoryMap_() {
+  var map = getShiftAppDefaultCategoryMap_();
+  try {
+    var saved = JSON.parse(PropertiesService.getScriptProperties().getProperty(SHIFT_APP.categoryProperty) || '{}');
+    Object.keys(saved).forEach(function(key) {
+      var category = normalizeShiftAppCategory_(saved[key]);
+      if (category) map[key] = category;
+    });
+  } catch (error) {}
+  return map;
+}
+
+function saveShiftAppCategoryMap_(records) {
+  var map = {};
+  records.forEach(function(record) {
+    map[normalizeShiftAppName_(record.name)] = record.category;
+  });
+  PropertiesService.getScriptProperties().setProperty(SHIFT_APP.categoryProperty, JSON.stringify(map));
+}
+
+function getShiftAppMemberRecords_() {
+  var sheet = ensureShiftAppMemberSheet_();
+  if (sheet.getLastRow() < 2) return [];
+  var values = sheet.getRange(2, 2, sheet.getLastRow() - 1, 2).getDisplayValues();
+  var categories = getShiftAppCategoryMap_();
+  var usedRows = {}, seen = {}, records = [];
+  values.forEach(function(source) {
+    var name = String(source[0] || '').trim();
+    var key = normalizeShiftAppName_(name);
+    if (!key || seen[key]) return;
+    var row = Number(source[1]) || 0;
+    if (SHIFT_APP.memberRows.indexOf(row) < 0 || usedRows[row]) {
+      row = SHIFT_APP.memberRows.filter(function(candidate) { return !usedRows[candidate]; })[0] || 0;
+    }
+    if (!row) return;
+    seen[key] = true;
+    usedRows[row] = true;
+    records.push({ name: name, row: row, category: categories[key] || '' });
+  });
+  return records;
 }
 
 function ensureShiftAppMemberSheet_() {
@@ -279,33 +387,38 @@ function ensureShiftAppMemberSheet_() {
   return sheet;
 }
 
-function writeShiftAppMemberSheet_(names, existingSheet) {
+function writeShiftAppMemberSheet_(records, existingSheet) {
   var sheet = existingSheet || ensureShiftAppMemberSheet_();
   var height = Math.max(SHIFT_APP.memberRows.length, sheet.getLastRow() - 1, 1);
   sheet.getRange(2, 1, height, 3).clearContent();
-  if (!names.length) return;
-  var rows = names.map(function(name, index) {
-    return [index + 1, name, SHIFT_APP.memberRows[index]];
+  if (!records.length) return;
+  var defaults = getShiftAppDefaultCategoryMap_();
+  var normalized = records.map(function(item, index) {
+    if (typeof item === 'string') {
+      return { name: item, row: SHIFT_APP.memberRows[index], category: defaults[normalizeShiftAppName_(item)] || '' };
+    }
+    return item;
+  });
+  var rows = normalized.map(function(record, index) {
+    return [index + 1, record.name, record.row];
   });
   sheet.getRange(2, 1, rows.length, 3).setValues(rows);
 }
 
 function getShiftAppMembers_() {
-  var sheet = ensureShiftAppMemberSheet_();
-  if (sheet.getLastRow() < 2) return [];
-  return sanitizeShiftAppMembers_(sheet.getRange(2, 2, sheet.getLastRow() - 1, 1).getDisplayValues().map(function(row) { return row[0]; }));
+  return getShiftAppMemberRecords_().map(function(record) { return record.name; });
 }
 
 function findShiftAppMemberRow_(name) {
   var target = normalizeShiftAppName_(name);
-  var members = getShiftAppMembers_();
-  for (var i = 0; i < members.length; i++) {
-    if (normalizeShiftAppName_(members[i]) === target) return SHIFT_APP.memberRows[i];
+  var records = getShiftAppMemberRecords_();
+  for (var i = 0; i < records.length; i++) {
+    if (normalizeShiftAppName_(records[i].name) === target) return records[i].row;
   }
   return 0;
 }
 
-function syncShiftAppRosterToSheet_(sheet, oldNames, newNames, pairs) {
+function syncShiftAppRosterToSheet_(sheet, oldRecords, newRecords, pairs) {
   var dates = getShiftAppDates_(sheet);
   var dateColumns = (dates.visibleColumns || Object.keys(dates.columns).map(function(key) {
     return dates.columns[key];
@@ -313,51 +426,83 @@ function syncShiftAppRosterToSheet_(sheet, oldNames, newNames, pairs) {
   if (!dateColumns.length) throw new Error(sheet.getName() + 'の日付列を確認できません。');
   var startColumn = dateColumns[0];
   var width = dateColumns[dateColumns.length - 1] - startColumn + 1;
-  if (width !== dateColumns.length) {
-    throw new Error(sheet.getName() + 'の日付列が連続していません。');
-  }
+  if (width !== dateColumns.length) throw new Error(sheet.getName() + 'の日付列が連続していません。');
+
   var saved = {};
-  oldNames.forEach(function(name, index) {
-    var row = SHIFT_APP.memberRows[index];
-    if (!row) return;
-    var range = sheet.getRange(row, startColumn, 1, width);
+  oldRecords.forEach(function(record) {
+    var range = sheet.getRange(record.row, startColumn, 1, width);
     var values = range.getValues()[0];
     var formulas = range.getFormulas()[0];
-    saved[normalizeShiftAppName_(name)] = {
+    saved[normalizeShiftAppName_(record.name)] = {
       values: values.map(function(value, column) { return formulas[column] || value; }),
-      backgrounds: range.getBackgrounds()[0]
+      backgrounds: range.getBackgrounds()[0],
+      notes: range.getNotes()[0]
     };
   });
 
-  SHIFT_APP.memberRows.forEach(function(row, index) {
-    var name = newNames[index] || '';
-    sheet.getRange(row, 3, 1, 1).setValues([[name]]);
-    var range = sheet.getRange(row, startColumn, 1, width);
-    range.clearContent().setBackground(null);
-    var pair = pairs[index];
-    var sourceName = pair && pair.from ? pair.from : name;
-    var prior = name && saved[normalizeShiftAppName_(sourceName)];
-    if (name && prior) {
+  SHIFT_APP.memberRows.forEach(function(row) {
+    sheet.getRange(row, 3).clearContent();
+    sheet.getRange(row, startColumn, 1, width).clearContent().clearNote().setBackground(null);
+  });
+
+  var pairByName = {};
+  pairs.forEach(function(pair) { pairByName[normalizeShiftAppName_(pair.to)] = pair; });
+  newRecords.forEach(function(record) {
+    sheet.getRange(record.row, 3).setValue(record.name);
+    var pair = pairByName[normalizeShiftAppName_(record.name)];
+    var sourceName = pair && pair.from ? pair.from : record.name;
+    var prior = saved[normalizeShiftAppName_(sourceName)];
+    if (prior) {
+      var range = sheet.getRange(record.row, startColumn, 1, width);
       range.setValues([prior.values]);
       range.setBackgrounds([prior.backgrounds]);
+      range.setNotes([prior.notes]);
     }
+  });
+  updateShiftAppCategorySummaries_(sheet, newRecords, dateColumns);
+}
+
+function shiftAppColumnLetter_(column) {
+  var result = '';
+  while (column > 0) {
+    var remainder = (column - 1) % 26;
+    result = String.fromCharCode(65 + remainder) + result;
+    column = Math.floor((column - 1) / 26);
+  }
+  return result;
+}
+
+function updateShiftAppCategorySummaries_(sheet, records, dateColumns) {
+  SHIFT_APP.categories.forEach(function(category) {
+    var rows = records.filter(function(record) { return record.category === category.id; }).map(function(record) { return record.row; });
+    sheet.getRange(category.summaryRow, 3).setValue(rows.length);
+    var formulas = dateColumns.map(function(column) {
+      if (!rows.length) return '=0';
+      var letter = shiftAppColumnLetter_(column);
+      var values = '{' + rows.map(function(row) { return letter + row; }).join(';') + '}';
+      return '=$C$' + category.summaryRow + '-(' +
+        'COUNTIF(' + values + ',$AY$8)+' +
+        'COUNTIF(' + values + ',$AZ$8)+' +
+        'COUNTIF(' + values + ',$BA$8)+' +
+        'COUNTIF(' + values + ',$BB$8))';
+    });
+    sheet.getRange(category.summaryRow, dateColumns[0], 1, formulas.length).setFormulas([formulas]);
   });
 }
 
-function updateShiftAppOwnershipRows_(newNames, pairs) {
+function updateShiftAppOwnershipRows_(newRecords, pairs) {
   var ss = SpreadsheetApp.openById(SHIFT_APP.spreadsheetId);
   var owner = ss.getSheetByName(SHIFT_APP.ownershipSheet);
   if (!owner || owner.getLastRow() < 2) return;
   var values = owner.getRange(2, 1, owner.getLastRow() - 1, 7).getValues();
   var rowByName = {};
-  newNames.forEach(function(name, index) { rowByName[normalizeShiftAppName_(name)] = SHIFT_APP.memberRows[index]; });
+  newRecords.forEach(function(record) { rowByName[normalizeShiftAppName_(record.name)] = record.row; });
   var renameByOldName = {};
-  pairs.forEach(function(pair, index) {
+  pairs.forEach(function(pair) {
     if (!pair.from) return;
     var fromKey = normalizeShiftAppName_(pair.from);
-    if (fromKey !== normalizeShiftAppName_(pair.to)) {
-      renameByOldName[fromKey] = { name: pair.to, row: SHIFT_APP.memberRows[index] };
-    }
+    var toKey = normalizeShiftAppName_(pair.to);
+    if (fromKey !== toKey) renameByOldName[fromKey] = { name: pair.to, row: rowByName[toKey] };
   });
   values.forEach(function(row) {
     if (row[6] !== '有効') return;
@@ -366,7 +511,7 @@ function updateShiftAppOwnershipRows_(newNames, pairs) {
     var newRow = renamed ? renamed.row : rowByName[oldKey];
     if (!newRow) { row[6] = '氏名削除済み'; return; }
     if (renamed) row[2] = renamed.name;
-    row[4] = String(row[4] || '').replace(/\d+$/, String(newRow));
+    row[4] = String(row[4] || '').replace(/d+$/, String(newRow));
   });
   owner.getRange(2, 1, values.length, 7).setValues(values);
 }
@@ -387,6 +532,7 @@ function clearPreviousShiftAppRequests_(sheet, memberRow, name, dates) {
         var cell = sheet.getRange(address);
         handled[address] = true;
         if (cell.getRow() === memberRow && cell.getDisplayValue() === expected) {
+          clearShiftAppConsecutiveNote_(cell);
           cell.clearContent().setBackground(null);
           cleared++;
         }
@@ -415,6 +561,7 @@ function clearPreviousShiftAppRequests_(sheet, memberRow, name, dates) {
       if (!column) return;
       var cell = sheet.getRange(memberRow, column), address = cell.getA1Notation();
       if (!handled[address] && cell.getDisplayValue() === legacy[key]) {
+        clearShiftAppConsecutiveNote_(cell);
         cell.clearContent().setBackground(null);
         cleared++;
       }
@@ -493,10 +640,10 @@ function normalizeShiftAppTime_(value) {
   return p.length === 2 && p[0] !== '' && p[1] !== '' ? Number(p[0]) + ':' + p[1] : '';
 }
 
-function notifyShiftSubmissionToSlack_(name, targetSheet) {
+function notifyShiftSubmissionToSlack_(name, targetSheet, hasConsecutive) {
   var month = String(targetSheet || '').match(/年(\d{1,2})月/);
   var monthLabel = month ? Number(month[1]) + '月' : String(targetSheet || '対象月');
-  return sendShiftAppSlackMessage_(String(name || '').trim() + 'さんが、' + monthLabel + 'のシフトを提出しました');
+  return sendShiftAppSlackMessage_(buildShiftAppSubmissionSlackText_(name, monthLabel, hasConsecutive));
 }
 
 function sendShiftAppSlackMessage_(text) {
@@ -537,10 +684,63 @@ function appendShiftAppLog_(payload, targetSheet, results, slackStatus) {
   }
   var times = (payload.timeRequests || []).map(function(x) {
     if (!x || !x.date) return '';
-    return x.type === 'paid' ? x.date + ' 有給' : x.date + ' ' + (x.start || '') + ' ' + (x.end || '');
+    return x.type === 'consecutive' ? x.date + ' 連休制度' : (x.type === 'paid' ? x.date + ' 有給' : x.date + ' ' + (x.start || '') + ' ' + (x.end || ''));
   }).filter(String).join(', ');
   log.appendRow([
     new Date(), targetSheet, payload.name, (payload.leaveDates || []).join(', '),
     times, payload.note || '', results.join(' / '), slackStatus || ''
   ]);
+}
+
+// 連休制度の上限は、申請対象月のAS列（指定出勤日数）を毎回確認する。
+function shiftAppConsecutiveAllowance_(scheduledDays) {
+  var value = Number(scheduledDays);
+  return value === 5 ? 3 : (value === 4 ? 2 : (value === 3 ? 1 : 0));
+}
+function getShiftAppConsecutiveLimits_(sheet) {
+  var limits = {};
+  var values = sheet.getRange(8, 45, 55, 1).getDisplayValues();
+  getShiftAppMemberRecords_().forEach(function(record) {
+    limits[record.name] = shiftAppConsecutiveAllowance_(values[record.row - 8][0]);
+  });
+  return limits;
+}
+function assertShiftAppConsecutiveLimit_(sheet, row, count) {
+  if (!count) return;
+  var allowed = shiftAppConsecutiveAllowance_(sheet.getRange(row, 45).getDisplayValue());
+  if (count > allowed) throw new Error('連休制度はこの月に最大' + allowed + '日まで利用できます。選択した' + count + '日を見直してください。');
+}
+function buildShiftAppSubmissionSlackText_(name, monthLabel, hasConsecutive) {
+  return String(name || '').trim() + 'さんが、' + monthLabel + 'のシフトを提出しました' + (hasConsecutive ? '\n※連休制度申請あり' : '');
+}
+
+// 外部送信・シート書込をせず、連休制度の境界値と通知文を検証する。
+function testShiftAppConsecutiveRules() {
+  var tested = 0;
+  function check(condition, message) { if (!condition) throw new Error(message); tested++; }
+  [[5,3],[4,2],[3,1],[2,0],['',0],['5',3],['4',2],['3',1]].forEach(function(pair) {
+    check(shiftAppConsecutiveAllowance_(pair[0]) === pair[1], 'AS対応: ' + pair[0]);
+    var sheet = { getRange: function(row, column) { check(column === 45, 'AS列'); return { getDisplayValue: function() { return String(pair[0]); } }; } };
+    assertShiftAppConsecutiveLimit_(sheet, 8, pair[1]);
+    var rejected = false;
+    try { assertShiftAppConsecutiveLimit_(sheet, 8, pair[1] + 1); } catch (error) { rejected = true; }
+    check(rejected, '上限超過を拒否: ' + pair[0]);
+  });
+  check(buildShiftAppSubmissionSlackText_('テスト', '11月', true).endsWith('\n※連休制度申請あり'), '連休制度通知');
+  check(buildShiftAppSubmissionSlackText_('テスト', '11月', false).indexOf('※連休制度申請あり') < 0, '通常申請通知');
+  ['連休制度', '既存メモ\n連休制度', '既存メモ'].forEach(function(initialNote) {
+    var note = initialNote;
+    var cell = { getNote: function() { return note; }, setNote: function(value) { note = value; } };
+    clearShiftAppConsecutiveNote_(cell);
+    check(note === (initialNote === '連休制度' ? '' : '既存メモ'), '再提出時のメモ保持');
+  });
+  console.log('連休制度の検証: ' + tested + '項目 OK（外部送信・シート書込なし）');
+  return { ok: true, tested: tested };
+}
+
+function clearShiftAppConsecutiveNote_(cell) {
+  var note = cell.getNote();
+  var lines = note.split('\n');
+  var kept = lines.filter(function(line) { return line !== SHIFT_APP.consecutiveNote; });
+  if (kept.length !== lines.length) cell.setNote(kept.join('\n'));
 }
