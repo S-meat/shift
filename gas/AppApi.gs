@@ -11,6 +11,15 @@ var SHIFT_APP = {
   draftSheet: '希望休入力途中保存',
   memberRows: [8,9,10,11,12,13,15,16,17,18,24,25,26,27,28,30,31,32,33,34,35,36,37,38,41,42,43,44,45,46,47,49,50,51,52,53,54,55,56,57,58,59,60,61,62], // 45名（34名＋空き11枠）
   categoryProperty: 'SHIFT_APP_MEMBER_CATEGORIES',
+  // 申請できる月を限定する人（氏名はスペースを除いて記載）。from/to は対象タブ名。省略時は制限なし。
+  memberPeriods: {
+    '小山田涼子': { from: '2027年1月' },                 // 2027年1月から長期アルバイト
+    '深見桃花': { from: '2027年1月', to: '2027年2月' }   // 短期アルバイト（1月・2月のみ）
+  },
+  // 月タブ内で氏名を探す範囲（月ごとに氏名の列・行が異なるため、毎回シート上の氏名から行を特定する）
+  nameSearch: { firstRow: 8, lastRow: 120, maxColumn: 4 },
+  scheduledDaysHeader: '規定出勤日数',
+  scheduledDaysFallbackColumn: 45,
   categories: [
     { id: 'employee', label: '社員', summaryRow: 14, defaultNames: ['塚越　涼','池上　和一','坂田　寛明','伊藤　智子','吉田　良秀','清水　佑'] },
     { id: 'atoz', label: 'AtoZ', summaryRow: 19, defaultNames: ['石田　明','河野　千春','福山　優子','高橋　哲也'] },
@@ -22,6 +31,8 @@ var SHIFT_APP = {
   leaveMark: '希', paidMark: '有', consecutiveNote: '連休制度', consecutiveColor: '#e4d8f2',
   leaveColor: '#fff2cc', paidColor: '#f4cccc', timeColor: '#cfe2f3'
 };
+
+var SHIFT_APP_MEMBER_SAVE_ENABLED = false;
 
 var SHIFT_APP_SLACK = {
   webhookProperty: 'SHIFT_APP_SLACK_WEBHOOK_URL',
@@ -39,7 +50,7 @@ function getShiftAppData(targetSheet) {
     months: SHIFT_APP.monthSheets.map(function(name) {
       return { value: name, label: name.replace('年', '年').replace('月', '月') };
     }),
-    members: getShiftAppMembers_(),
+    members: getShiftAppMembersForSheet_(sheet),
     consecutiveLimits: getShiftAppConsecutiveLimits_(sheet),
     dates: dates.labels
   };
@@ -52,8 +63,7 @@ function submitShiftAppRequest(payload) {
     if (!payload || !payload.name) throw new Error('氏名を選択してください。');
     var sheet = getShiftAppSheet_(payload.targetSheet);
     var dates = getShiftAppDates_(sheet);
-    var row = findShiftAppMemberRow_(payload.name);
-    if (!row) throw new Error('登録済みの氏名「' + payload.name + '」が見つかりません。');
+    var row = findShiftAppMemberRowInSheet_(sheet, payload.name);
     var requests = {};
 
     (payload.leaveDates || []).forEach(function(label) {
@@ -126,7 +136,7 @@ function saveShiftAppDraft(payload) {
   try {
     if (!payload || !payload.name) throw new Error('先に氏名を選択してください。');
     var sheet = getShiftAppSheet_(payload.targetSheet);
-    if (!findShiftAppMemberRow_(payload.name)) throw new Error('登録済みの氏名が見つかりません。');
+    findShiftAppMemberRowInSheet_(getShiftAppSheet_(payload.targetSheet), payload.name);
     var dates = getShiftAppDates_(sheet);
     var allowed = {};
     dates.labels.forEach(function(label) { allowed[label] = true; });
@@ -220,6 +230,12 @@ function verifyShiftAppAdmin(pin) {
 }
 
 function saveShiftAppMembers(pin, pairs) {
+  assertShiftAppAdmin_(pin);
+  // 月タブごとに氏名の列・行・小計行が異なるため、固定行で書き換える旧処理は表を壊すおそれがある。
+  // 構造を整理して安全な処理へ作り直すまで停止する。氏名の追加は「希望休メンバー」シートへ直接記入する。
+  if (!SHIFT_APP_MEMBER_SAVE_ENABLED) {
+    throw new Error('氏名一覧の保存は現在停止しています。氏名の追加・変更は管理者（塚越）へ連絡してください。');
+  }
   assertShiftAppAdmin_(pin);
   var cleaned = sanitizeShiftAppMemberPairs_(pairs);
   if (!cleaned.length) throw new Error('氏名を1名以上登録してください。');
@@ -699,15 +715,17 @@ function shiftAppConsecutiveAllowance_(scheduledDays) {
 }
 function getShiftAppConsecutiveLimits_(sheet) {
   var limits = {};
-  var values = sheet.getRange(8, 45, 55, 1).getDisplayValues();
-  getShiftAppMemberRecords_().forEach(function(record) {
-    limits[record.name] = shiftAppConsecutiveAllowance_(values[record.row - 8][0]);
+  var column = getShiftAppScheduledDaysColumn_(sheet);
+  var rows = getShiftAppSheetNameRows_(sheet);
+  getShiftAppMembersForSheet_(sheet, rows).forEach(function(name) {
+    var row = rows[normalizeShiftAppName_(name)];
+    limits[name] = shiftAppConsecutiveAllowance_(sheet.getRange(row, column).getDisplayValue());
   });
   return limits;
 }
 function assertShiftAppConsecutiveLimit_(sheet, row, count) {
   if (!count) return;
-  var allowed = shiftAppConsecutiveAllowance_(sheet.getRange(row, 45).getDisplayValue());
+  var allowed = shiftAppConsecutiveAllowance_(sheet.getRange(row, getShiftAppScheduledDaysColumn_(sheet)).getDisplayValue());
   if (count > allowed) throw new Error('連休制度はこの月に最大' + allowed + '日まで利用できます。選択した' + count + '日を見直してください。');
 }
 function buildShiftAppSubmissionSlackText_(name, monthLabel, hasConsecutive) {
@@ -743,4 +761,71 @@ function clearShiftAppConsecutiveNote_(cell) {
   var lines = note.split('\n');
   var kept = lines.filter(function(line) { return line !== SHIFT_APP.consecutiveNote; });
   if (kept.length !== lines.length) cell.setNote(kept.join('\n'));
+}
+
+
+// ===== 月ごとの氏名行の特定（2026-12 追加） =====
+// 月タブによって氏名の列（B列/C列）や行が異なるため、固定の行番号は使わず、
+// 対象月タブに書かれている氏名から本人の行を毎回探す。
+function getShiftAppSheetNameRows_(sheet) {
+  var cfg = SHIFT_APP.nameSearch;
+  var lastRow = Math.min(cfg.lastRow, sheet.getLastRow());
+  var rows = {}, duplicated = {};
+  if (lastRow < cfg.firstRow) return rows;
+  var values = sheet.getRange(cfg.firstRow, 1, lastRow - cfg.firstRow + 1, cfg.maxColumn).getDisplayValues();
+  values.forEach(function(line, index) {
+    line.forEach(function(value) {
+      var key = normalizeShiftAppName_(value);
+      if (!key || /^[0-9.]+$/.test(key)) return;
+      var row = cfg.firstRow + index;
+      if (rows[key] && rows[key] !== row) duplicated[key] = true;
+      else rows[key] = row;
+    });
+  });
+  Object.keys(duplicated).forEach(function(key) { delete rows[key]; });
+  return rows;
+}
+
+function shiftAppMonthIndex_(sheetName) {
+  var m = String(sheetName || '').match(/^(\d{4})年(\d{1,2})月$/);
+  return m ? Number(m[1]) * 12 + Number(m[2]) : 0;
+}
+
+function isShiftAppMemberActiveForMonth_(name, sheetName) {
+  var period = SHIFT_APP.memberPeriods[normalizeShiftAppName_(name)];
+  if (!period) return true;
+  var month = shiftAppMonthIndex_(sheetName);
+  if (period.from && month < shiftAppMonthIndex_(period.from)) return false;
+  if (period.to && month > shiftAppMonthIndex_(period.to)) return false;
+  return true;
+}
+
+function getShiftAppMembersForSheet_(sheet, nameRows) {
+  var rows = nameRows || getShiftAppSheetNameRows_(sheet);
+  return getShiftAppMembers_().filter(function(name) {
+    return isShiftAppMemberActiveForMonth_(name, sheet.getName()) && !!rows[normalizeShiftAppName_(name)];
+  });
+}
+
+function findShiftAppMemberRowInSheet_(sheet, name) {
+  var key = normalizeShiftAppName_(name);
+  var registered = getShiftAppMembers_().some(function(member) { return normalizeShiftAppName_(member) === key; });
+  if (!key || !registered) throw new Error('登録済みの氏名「' + name + '」が見つかりません。');
+  if (!isShiftAppMemberActiveForMonth_(name, sheet.getName())) {
+    throw new Error(name + 'さんは' + sheet.getName() + 'の申請対象外です。対象月を確認してください。');
+  }
+  var row = getShiftAppSheetNameRows_(sheet)[key];
+  if (!row) throw new Error(sheet.getName() + 'のシフト表に「' + name + '」さんの行がありません。管理者へ連絡してください。');
+  return row;
+}
+
+function getShiftAppScheduledDaysColumn_(sheet) {
+  var width = sheet.getLastColumn();
+  var values = sheet.getRange(1, 1, Math.min(10, sheet.getLastRow()), width).getDisplayValues();
+  for (var r = 0; r < values.length; r++) {
+    for (var c = 0; c < values[r].length; c++) {
+      if (String(values[r][c]).trim() === SHIFT_APP.scheduledDaysHeader) return c + 1;
+    }
+  }
+  return SHIFT_APP.scheduledDaysFallbackColumn;
 }
