@@ -76,4 +76,17 @@ assert.equal(ctx.getShiftAppConsecutiveLimits_(dec)['長岡　千尋'], 3);
 ctx.assertShiftAppAdmin_ = () => {};
 assert.throws(() => ctx.saveShiftAppMembers('x', []), /停止/);
 
+// 2026-12-09 行追加後の2027年2月・3月（実シートの並び）
+const feb2 = sheetFrom('2027年2月', 3, { '塚越　涼': 8, '本橋　広美': 26, '深見　桃花': 29, '森谷　真美': 39, '小山田　涼子': 40, '長岡　千尋': 48, '竹山　朗': 52, '加藤　剛': 53 },
+  { '7,45': '規定出勤日数', '30,3': '6', '41,3': '10' });
+const mar2 = sheetFrom('2027年3月', 3, { '塚越　涼': 8, '森谷　真美': 38, '小山田　涼子': 39, '長岡　千尋': 47 }, { '7,45': '規定出勤日数', '40,3': '10' });
+assert.equal(row(feb2, '深見　桃花'), 29);
+assert.equal(row(feb2, '小山田　涼子'), 40);
+assert.equal(row(feb2, '長岡　千尋'), 48);
+assert.equal(row(mar2, '小山田　涼子'), 39);
+assert.throws(() => row(mar2, '深見　桃花'), /申請対象外/);
+assert.ok(list(feb2).includes('深見　桃花') && list(feb2).includes('小山田　涼子'));
+assert.ok(!list(mar2).includes('深見　桃花') && list(mar2).includes('小山田　涼子'));
+assert.equal(ctx.getShiftAppConsecutiveLimits_(feb2)['小山田　涼子'], 0);
+
 console.log('Member row lookup tests passed');
