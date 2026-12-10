@@ -89,4 +89,10 @@ assert.ok(list(feb2).includes('深見　桃花') && list(feb2).includes('小山�
 assert.ok(!list(mar2).includes('深見　桃花') && list(mar2).includes('小山田　涼子'));
 assert.equal(ctx.getShiftAppConsecutiveLimits_(feb2)['小山田　涼子'], 0);
 
+// 開いた直後の対象月は翌月
+assert.equal(ctx.getShiftAppDefaultSheetName_(new Date(2026, 11, 10)), '2027年1月');
+assert.equal(ctx.getShiftAppDefaultSheetName_(new Date(2027, 0, 20)), '2027年2月');
+assert.equal(ctx.getShiftAppDefaultSheetName_(new Date(2026, 5, 1)), '2026年9月');
+assert.equal(ctx.getShiftAppDefaultSheetName_(new Date(2027, 5, 1)), '2027年3月');
+
 console.log('Member row lookup tests passed');

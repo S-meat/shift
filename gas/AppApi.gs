@@ -604,7 +604,7 @@ function recordShiftAppOwnership_(targetSheet, name, written) {
 }
 
 function getShiftAppSheet_(targetSheet) {
-  var name = targetSheet || SHIFT_APP.defaultSheet;
+  var name = targetSheet || getShiftAppDefaultSheetName_();
   if (SHIFT_APP.monthSheets.indexOf(name) < 0) throw new Error('対象月を選び直してください。');
   var sheet = SpreadsheetApp.openById(SHIFT_APP.spreadsheetId).getSheetByName(name);
   if (!sheet) throw new Error('対象シート「' + name + '」が見つかりません。');
@@ -717,9 +717,12 @@ function getShiftAppConsecutiveLimits_(sheet) {
   var limits = {};
   var column = getShiftAppScheduledDaysColumn_(sheet);
   var rows = getShiftAppSheetNameRows_(sheet);
+  var first = SHIFT_APP.nameSearch.firstRow;
+  var last = Math.max(first, Math.min(SHIFT_APP.nameSearch.lastRow, sheet.getLastRow()));
+  var values = sheet.getRange(first, column, last - first + 1, 1).getDisplayValues();
   getShiftAppMembersForSheet_(sheet, rows).forEach(function(name) {
     var row = rows[normalizeShiftAppName_(name)];
-    limits[name] = shiftAppConsecutiveAllowance_(sheet.getRange(row, column).getDisplayValue());
+    limits[name] = shiftAppConsecutiveAllowance_((values[row - first] || [''])[0]);
   });
   return limits;
 }
@@ -828,4 +831,19 @@ function getShiftAppScheduledDaysColumn_(sheet) {
     }
   }
   return SHIFT_APP.scheduledDaysFallbackColumn;
+}
+
+// 画面を開いた直後の対象月: 今日（日本時間）の翌月。対象月リストの範囲外なら最初または最後の月。
+function getShiftAppDefaultSheetName_(now) {
+  var date = now || new Date();
+  var ym = (typeof Utilities !== 'undefined')
+    ? Utilities.formatDate(date, 'Asia/Tokyo', 'yyyy/M').split('/')
+    : [date.getFullYear(), date.getMonth() + 1];
+  var target = Number(ym[0]) * 12 + Number(ym[1]) + 1;
+  var list = SHIFT_APP.monthSheets;
+  for (var i = 0; i < list.length; i++) {
+    if (shiftAppMonthIndex_(list[i]) === target) return list[i];
+  }
+  if (target < shiftAppMonthIndex_(list[0])) return list[0];
+  return list[list.length - 1];
 }
