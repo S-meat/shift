@@ -95,4 +95,14 @@ assert.equal(ctx.getShiftAppDefaultSheetName_(new Date(2027, 0, 20)), '2027年2�
 assert.equal(ctx.getShiftAppDefaultSheetName_(new Date(2026, 5, 1)), '2026年9月');
 assert.equal(ctx.getShiftAppDefaultSheetName_(new Date(2027, 5, 1)), '2027年3月');
 
+// 表の既存値と申請の食い違い判定
+assert.equal(ctx.isShiftAppConflict_('8:15 \n13:15', '8:15 13:15'), false);
+assert.equal(ctx.isShiftAppConflict_('希', '10:15～'), true);
+assert.equal(ctx.isShiftAppConflict_('8:15 \n13:15', '8:15 12:15'), true);
+assert.equal(ctx.isShiftAppConflict_('休', '希'), false);
+assert.equal(ctx.isShiftAppConflict_('10:15～', '10:15～'), false);
+const slack = ctx.buildShiftAppSubmissionSlackText_('加藤　あずみ', '1月', false, ['1/5(火)（表：希 ／ 申請：10:15～）']);
+assert.ok(slack.includes('反映できなかった日あり（1日）') && slack.includes('1/5(火)'));
+assert.ok(!ctx.buildShiftAppSubmissionSlackText_('テスト', '1月', false, []).includes('反映できなかった'));
+
 console.log('Member row lookup tests passed');

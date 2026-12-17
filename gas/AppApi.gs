@@ -100,11 +100,17 @@ function submitShiftAppRequest(payload) {
     var cleared = clearPreviousShiftAppRequests_(sheet, row, payload.name, dates);
     var results = cleared ? ['以前の申請 ' + cleared + '件を新しい内容に置き換え'] : [];
     var written = [];
+    var conflicts = [];
     keys.sort().forEach(function(key) {
       var item = requests[key];
       var cell = sheet.getRange(row, dates.columns[key]);
       var previous = cell.getDisplayValue();
-      if (previous) results.push(item.label + '：記入済みのため変更なし（' + previous + '）');
+      if (previous) {
+        results.push(item.label + '：記入済みのため変更なし（' + previous + '）');
+        if (isShiftAppConflict_(previous, item.value)) {
+          conflicts.push(item.label + '（表：' + compactShiftAppValue_(previous) + ' ／ 申請：' + item.value + '）');
+        }
+      }
       else {
         cell.setValue(item.value).setBackground(item.color);
         if (item.consecutive) {
@@ -118,10 +124,14 @@ function submitShiftAppRequest(payload) {
 
     recordShiftAppOwnership_(sheet.getName(), payload.name, written);
     completeShiftAppDraft_(sheet.getName(), payload.name);
-    var slackNotification = notifyShiftSubmissionToSlack_(payload.name, sheet.getName(), consecutiveCount > 0);
+    if (conflicts.length) {
+      results.unshift('【要確認】次の日はシフト表にすでに別の記入があるため、申請内容に変更できませんでした。変更が必要な場合は社員へ連絡してください。\n' + conflicts.join('\n'));
+    }
+    var slackNotification = notifyShiftSubmissionToSlack_(payload.name, sheet.getName(), consecutiveCount > 0, conflicts);
     appendShiftAppLog_(payload, sheet.getName(), results, slackNotification.status);
     return {
       ok: true,
+      conflicts: conflicts,
       message: results.join('\n'),
       slackNotification: slackNotification.status
     };
@@ -656,10 +666,10 @@ function normalizeShiftAppTime_(value) {
   return p.length === 2 && p[0] !== '' && p[1] !== '' ? Number(p[0]) + ':' + p[1] : '';
 }
 
-function notifyShiftSubmissionToSlack_(name, targetSheet, hasConsecutive) {
+function notifyShiftSubmissionToSlack_(name, targetSheet, hasConsecutive, conflicts) {
   var month = String(targetSheet || '').match(/年(\d{1,2})月/);
   var monthLabel = month ? Number(month[1]) + '月' : String(targetSheet || '対象月');
-  return sendShiftAppSlackMessage_(buildShiftAppSubmissionSlackText_(name, monthLabel, hasConsecutive));
+  return sendShiftAppSlackMessage_(buildShiftAppSubmissionSlackText_(name, monthLabel, hasConsecutive, conflicts));
 }
 
 function sendShiftAppSlackMessage_(text) {
@@ -731,8 +741,25 @@ function assertShiftAppConsecutiveLimit_(sheet, row, count) {
   var allowed = shiftAppConsecutiveAllowance_(sheet.getRange(row, getShiftAppScheduledDaysColumn_(sheet)).getDisplayValue());
   if (count > allowed) throw new Error('連休制度はこの月に最大' + allowed + '日まで利用できます。選択した' + count + '日を見直してください。');
 }
-function buildShiftAppSubmissionSlackText_(name, monthLabel, hasConsecutive) {
-  return String(name || '').trim() + 'さんが、' + monthLabel + 'のシフトを提出しました' + (hasConsecutive ? '\n※連休制度申請あり' : '');
+function buildShiftAppSubmissionSlackText_(name, monthLabel, hasConsecutive, conflicts) {
+  var text = String(name || '').trim() + 'さんが、' + monthLabel + 'のシフトを提出しました' + (hasConsecutive ? '\n※連休制度申請あり' : '');
+  if (conflicts && conflicts.length) {
+    text += '\n※表に記入済みのため反映できなかった日あり（' + conflicts.length + '日）\n' + conflicts.join('\n');
+  }
+  return text;
+}
+
+// 表の既存値と申請値が実質的に違うか（空白・改行の違いは同じとみなす。休みの日に希望休を出すのは問題なし）
+function compactShiftAppValue_(value) {
+  return String(value || '').replace(/[\s\u3000]+/g, ' ').trim();
+}
+
+function isShiftAppConflict_(previous, requested) {
+  var a = String(previous || '').replace(/[\s\u3000]+/g, '').replace(/~/g, '～');
+  var b = String(requested || '').replace(/[\s\u3000]+/g, '').replace(/~/g, '～');
+  if (a === b) return false;
+  if (b === SHIFT_APP.leaveMark && a === '休') return false;
+  return true;
 }
 
 // 外部送信・シート書込をせず、連休制度の境界値と通知文を検証する。
